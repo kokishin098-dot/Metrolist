@@ -1,0 +1,364 @@
+diff --git a/.github/workflows/island-apk.yml b/.github/workflows/island-apk.yml
+new file mode 100644
+index 0000000..9b4f2e6
+--- /dev/null
++++ b/.github/workflows/island-apk.yml
+@@ -0,0 +1,19 @@
++name: APK con isola
++on: workflow_dispatch
++jobs:
++  apk:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          submodules: recursive
++      - uses: actions/setup-java@v4
++        with:
++          distribution: temurin
++          java-version: 21
++      - uses: gradle/actions/setup-gradle@v4
++      - run: ./gradlew :androidApp:assembleStandardDebug
++      - uses: actions/upload-artifact@v4
++        with:
++          name: apk
++          path: androidApp/build/outputs/apk/**/*.apk
+diff --git a/androidApp/src/main/AndroidManifest.xml b/androidApp/src/main/AndroidManifest.xml
+index 177385f..98095d7 100644
+--- a/androidApp/src/main/AndroidManifest.xml
++++ b/androidApp/src/main/AndroidManifest.xml
+@@ -33,6 +33,7 @@
+         android:name="android.hardware.type.automotive"
+         android:required="false" />
+ 
++    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/LyricsIsland.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/LyricsIsland.kt
+new file mode 100644
+index 0000000..083e20e
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/LyricsIsland.kt
+@@ -0,0 +1,186 @@
++package com.metrolist.android.playback
++
++import android.app.ActivityManager
++import android.content.Context
++import android.graphics.Color
++import android.graphics.PixelFormat
++import android.graphics.drawable.GradientDrawable
++import android.provider.Settings
++import android.text.TextUtils
++import android.view.Gravity
++import android.view.MotionEvent
++import android.view.ViewConfiguration
++import android.view.WindowManager
++import android.widget.LinearLayout
++import android.widget.TextView
++import com.metrolist.shared.api.lyrics.LyricsUtils
++import com.metrolist.shared.db.MusicDatabase
++import com.metrolist.shared.model.LyricsEntry
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
++import kotlin.math.abs
++
++/** Pillola in stile Dynamic Island che mostra il verso corrente sopra lo schermo. */
++class LyricsIsland(
++    private val context: Context,
++    private val player: AndroidPlaybackPlayer,
++    private val database: MusicDatabase,
++) {
++    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++    private val windows = context.getSystemService(WindowManager::class.java)
++    private var view: LinearLayout? = null
++    private lateinit var current: TextView
++    private lateinit var next: TextView
++    private var expanded = false
++    private var job: Job? = null
++
++    fun start(scope: CoroutineScope) {
++        job =
++            scope.launch(Dispatchers.Main) {
++                var songId: String? = null
++                var lines = emptyList<LyricsEntry>()
++                var tick = 0
++                while (isActive) {
++                    val song = player.currentSong.value
++                    // Ricarica al cambio brano e, se mancano, ogni 2 secondi.
++                    if (song?.id != songId || (lines.isEmpty() && tick % 10 == 0)) {
++                        songId = song?.id
++                        lines =
++                            songId?.let { database.dao().lyrics(it).first()?.lyrics }
++                                ?.let { LyricsUtils.parseLyrics(it) }
++                                .orEmpty()
++                    }
++                    tick++
++                    if (song != null && shouldShow()) {
++                        show()
++                        val position = player.currentPosition.value
++                        val index = lines.indexOfLast { it.time <= position }
++                        val text = lines.getOrNull(index)?.text?.takeIf { it.isNotBlank() } ?: song.title
++                        if (current.text.toString() != text) {
++                            current.text = text
++                            current.alpha = 0.2f
++                            current.animate().alpha(1f).setDuration(220).start()
++                        }
++                        next.text = lines.getOrNull(index + 1)?.text ?: song.title
++                        next.visibility = if (expanded) TextView.VISIBLE else TextView.GONE
++                    } else {
++                        hide()
++                    }
++                    delay(200)
++                }
++            }
++    }
++
++    fun stop() {
++        job?.cancel()
++        hide()
++    }
++
++    private fun shouldShow(): Boolean {
++        if (!prefs.getBoolean(ENABLED, false) || !Settings.canDrawOverlays(context)) return false
++        if (!player.isPlaying.value) return false
++        if (!prefs.getBoolean(HIDE_IN_APP, true)) return true
++        val state = ActivityManager.RunningAppProcessInfo()
++        ActivityManager.getMyMemoryState(state)
++        return state.importance != ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
++    }
++
++    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
++
++    private fun label(size: Float, color: Int) =
++        TextView(context).apply {
++            textSize = size
++            setTextColor(color)
++            gravity = Gravity.CENTER
++            maxLines = 2
++            ellipsize = TextUtils.TruncateAt.END
++        }
++
++    private fun show() {
++        if (view != null) return
++        current = label(14f, Color.WHITE)
++        next = label(12f, Color.GRAY)
++        val island =
++            LinearLayout(context).apply {
++                orientation = LinearLayout.VERTICAL
++                gravity = Gravity.CENTER
++                minimumWidth = dp(150)
++                setPadding(dp(18), dp(8), dp(18), dp(8))
++                background =
++                    GradientDrawable().apply {
++                        setColor(Color.BLACK)
++                        cornerRadius = dp(24).toFloat()
++                    }
++                addView(current)
++                addView(next)
++            }
++        current.maxWidth = dp(280)
++        next.maxWidth = dp(280)
++        val params =
++            WindowManager.LayoutParams(
++                WindowManager.LayoutParams.WRAP_CONTENT,
++                WindowManager.LayoutParams.WRAP_CONTENT,
++                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
++                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
++                PixelFormat.TRANSLUCENT,
++            ).apply {
++                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
++                x = prefs.getInt(X, 0)
++                y = prefs.getInt(Y, dp(8))
++            }
++        var downX = 0f
++        var downY = 0f
++        var startX = 0
++        var startY = 0
++        var dragged = false
++        val slop = ViewConfiguration.get(context).scaledTouchSlop
++        island.setOnTouchListener { v, event ->
++            when (event.actionMasked) {
++                MotionEvent.ACTION_DOWN -> {
++                    downX = event.rawX
++                    downY = event.rawY
++                    startX = params.x
++                    startY = params.y
++                    dragged = false
++                }
++                MotionEvent.ACTION_MOVE -> {
++                    val dx = event.rawX - downX
++                    val dy = event.rawY - downY
++                    if (prefs.getBoolean(MOVABLE, false) && (dragged || abs(dx) > slop || abs(dy) > slop)) {
++                        dragged = true
++                        params.x = startX + dx.toInt()
++                        params.y = startY + dy.toInt()
++                        windows.updateViewLayout(v, params)
++                    }
++                }
++                MotionEvent.ACTION_UP ->
++                    if (dragged) {
++                        prefs.edit().putInt(X, params.x).putInt(Y, params.y).apply()
++                    } else {
++                        expanded = !expanded
++                    }
++            }
++            true
++        }
++        runCatching { windows.addView(island, params) }.onSuccess { view = island }
++    }
++
++    private fun hide() {
++        view?.let { runCatching { windows.removeView(it) } }
++        view = null
++    }
++
++    companion object {
++        const val PREFS = "lyrics_island"
++        const val ENABLED = "enabled"
++        const val MOVABLE = "movable"
++        const val HIDE_IN_APP = "hide_in_app"
++        const val X = "x"
++        const val Y = "y"
++    }
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
+index 0c53e25..c9fe7a2 100644
+--- a/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
++++ b/androidApp/src/main/kotlin/com/metrolist/android/playback/MusicService.kt
+@@ -417,6 +417,8 @@ class MusicService :
+     private val playerConnection: PlayerConnection by inject()
+     private val widgetManager: MetrolistWidgetManager by inject()
+ 
++    private var lyricsIsland: LyricsIsland? = null
++
+     lateinit var player: AndroidPlaybackPlayer
+         private set
+     lateinit var castManager: JvmCastManager
+@@ -731,6 +733,7 @@ class MusicService :
+                 sabrPlaybackCache = audioCacheManager.sabrPlaybackCache,
+                 carConnected = carConnected,
+             )
++        lyricsIsland = LyricsIsland(this, player, database).also { it.start(serviceScope) }
+         restorePlaybackParameters()
+         queueCoordinator =
+             AndroidQueueCoordinator(
+@@ -4174,6 +4177,7 @@ class MusicService :
+ 
+     override fun onDestroy() {
+         isDestroying = true
++        lyricsIsland?.stop()
+         isRunning = false
+         if (!::player.isInitialized) {
+             podcastWriterScope.cancel()
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/LyricsIslandSettings.kt b/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/LyricsIslandSettings.kt
+new file mode 100644
+index 0000000..df36aa2
+--- /dev/null
++++ b/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/LyricsIslandSettings.kt
+@@ -0,0 +1,78 @@
++package com.metrolist.android.ui.screens
++
++import android.content.Context
++import android.content.Intent
++import android.provider.Settings
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.ExtendedFloatingActionButton
++import androidx.compose.material3.Switch
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.core.net.toUri
++import com.metrolist.android.playback.LyricsIsland
++
++@Composable
++fun LyricsIslandSettings(modifier: Modifier = Modifier) {
++    val context = LocalContext.current
++    val prefs = remember { context.getSharedPreferences(LyricsIsland.PREFS, Context.MODE_PRIVATE) }
++    var open by remember { mutableStateOf(false) }
++
++    ExtendedFloatingActionButton(onClick = { open = true }, modifier = modifier) { Text("Dynamic Island") }
++    if (!open) return
++
++    AlertDialog(
++        onDismissRequest = { open = false },
++        title = { Text("Dynamic Island") },
++        confirmButton = { TextButton(onClick = { open = false }) { Text("Fatto") } },
++        dismissButton = {
++            TextButton(onClick = { prefs.edit().remove(LyricsIsland.X).remove(LyricsIsland.Y).apply() }) {
++                Text("Ripristina posizione")
++            }
++        },
++        text = {
++            Column {
++                Option("Mostra i testi nell'isola", LyricsIsland.ENABLED, false) { on ->
++                    if (on && !Settings.canDrawOverlays(context)) {
++                        context.startActivity(
++                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
++                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
++                        )
++                    }
++                }
++                Option("Permetti di spostarla", LyricsIsland.MOVABLE, false)
++                Option("Nascondi quando Metrolist è aperto", LyricsIsland.HIDE_IN_APP, true)
++            }
++        },
++    )
++}
++
++@Composable
++private fun Option(label: String, key: String, default: Boolean, onChange: (Boolean) -> Unit = {}) {
++    val context = LocalContext.current
++    val prefs = remember { context.getSharedPreferences(LyricsIsland.PREFS, Context.MODE_PRIVATE) }
++    var checked by remember { mutableStateOf(prefs.getBoolean(key, default)) }
++    Row(
++        Modifier.fillMaxWidth(),
++        horizontalArrangement = Arrangement.SpaceBetween,
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        Text(label, Modifier.weight(1f))
++        Switch(checked, onCheckedChange = {
++            checked = it
++            prefs.edit().putBoolean(key, it).apply()
++            onChange(it)
++        })
++    }
++}
+diff --git a/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/SettingsScreen.kt b/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/SettingsScreen.kt
+index d0237cf..ccaa613 100644
+--- a/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/SettingsScreen.kt
++++ b/androidApp/src/main/kotlin/com/metrolist/android/ui/screens/SettingsScreen.kt
+@@ -1,5 +1,7 @@
+ package com.metrolist.android.ui.screens
+ 
++import androidx.compose.foundation.layout.padding
++import androidx.compose.ui.Alignment
+ import android.content.ActivityNotFoundException
+ import android.content.Intent
+ import android.net.Uri
+@@ -631,6 +633,9 @@ fun SettingsScreen(
+                 ),
+             modifier = Modifier.fillMaxSize(),
+         )
++        LyricsIslandSettings(
++            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = miniPlayerInset + 16.dp),
++        )
+     }
+ }
+ 
