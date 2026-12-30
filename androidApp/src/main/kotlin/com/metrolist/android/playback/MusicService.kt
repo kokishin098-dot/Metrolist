@@ -417,6 +417,8 @@ class MusicService :
     private val playerConnection: PlayerConnection by inject()
     private val widgetManager: MetrolistWidgetManager by inject()
 
+    private var lyricsIsland: LyricsIsland? = null
+
     lateinit var player: AndroidPlaybackPlayer
         private set
     lateinit var castManager: JvmCastManager
@@ -731,6 +733,7 @@ class MusicService :
                 sabrPlaybackCache = audioCacheManager.sabrPlaybackCache,
                 carConnected = carConnected,
             )
+        lyricsIsland = LyricsIsland(this, player, database).also { it.start(serviceScope) }
         restorePlaybackParameters()
         queueCoordinator =
             AndroidQueueCoordinator(
@@ -4174,6 +4177,7 @@ class MusicService :
 
     override fun onDestroy() {
         isDestroying = true
+        lyricsIsland?.stop()
         isRunning = false
         if (!::player.isInitialized) {
             podcastWriterScope.cancel()

@@ -1,5 +1,7 @@
 package com.metrolist.android.ui.screens
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Alignment
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -630,6 +632,9 @@ fun SettingsScreen(
                     },
                 ),
             modifier = Modifier.fillMaxSize(),
+        )
+        LyricsIslandSettings(
+            Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = miniPlayerInset + 16.dp),
         )
     }
 }
